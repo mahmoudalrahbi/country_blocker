@@ -95,20 +95,17 @@ class CallBlockingService : CallScreeningService() {
     private fun parseEnabledRules(blockedJson: String): List<BlockRule> {
         val jsonArray = org.json.JSONArray(blockedJson)
         return (0 until jsonArray.length())
-            .map { jsonArray.getJSONObject(it) }
+            .mapNotNull { jsonArray.optJSONObject(it) }
             .filter { it.optBoolean("isEnabled", true) }
             .map {
                 BlockRule(
                     phoneCode = it.optString("phoneCode"),
-                    isCustom = it.optString("isoCode", CUSTOM_RULE_ISO_CODE) == CUSTOM_RULE_ISO_CODE,
+                    isoCode = it.optString("isoCode"),
                 )
             }
     }
 
     companion object {
-        /** Placeholder the Flutter app stores as `isoCode` for rules typed in by the user. */
-        private const val CUSTOM_RULE_ISO_CODE = "UNKNOWN"
-
         fun normalizeForPrefixMatch(number: String): String = CallMatcher.normalizeForPrefixMatch(number)
     }
 

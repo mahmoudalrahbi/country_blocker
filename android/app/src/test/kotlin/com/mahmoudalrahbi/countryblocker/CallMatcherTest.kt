@@ -1,17 +1,19 @@
 package com.mahmoudalrahbi.countryblocker
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CallMatcherTest {
 
     private val matcher = CallMatcher()
 
-    private fun country(code: String) = BlockRule(phoneCode = code, isCustom = false)
+    private fun country(code: String) = BlockRule(phoneCode = code, isoCode = "XX")
 
-    private fun custom(code: String) = BlockRule(phoneCode = code, isCustom = true)
+    private fun custom(code: String) = BlockRule(phoneCode = code, isoCode = "UNKNOWN")
 
     private fun assertRejected(number: String, rule: BlockRule, sim: String = OMAN) =
         assertNotNull("$number should be rejected by $rule", matcher.findMatch(number, sim, listOf(rule)))
@@ -46,6 +48,21 @@ class CallMatcherTest {
     fun `US exit code is understood on a US SIM`() {
         assertRejected("011919876543210", country("91"), sim = USA)
         assertRejected("0112438707037817", country("243"), sim = USA)
+    }
+
+    @Test
+    fun `exit codes longer than 00 are understood on SIMs that use them`() {
+        assertRejected("001919876543210", country("91"), sim = THAILAND)
+        assertRejected("0011919876543210", country("91"), sim = AUSTRALIA)
+        assertRejected("002919876543210", country("91"), sim = TAIWAN)
+        assertRejected("0021919876543210", country("91"), sim = BRAZIL)
+    }
+
+    @Test
+    fun `bare invalid number is rejected on SIMs whose special numbers are as long`() {
+        for (sim in listOf("IN", "JP", "KR", "PH", "TH", "TR", "NG", "RU")) {
+            assertRejected("2438707037817", country("243"), sim)
+        }
     }
 
     @Test
@@ -84,6 +101,25 @@ class CallMatcherTest {
     }
 
     @Test
+    fun `custom local prefix is not compared with the SIM country code`() {
+        assertAllowed("24123456", custom("9"))
+        assertAllowed("24123456", custom("96"))
+        assertAllowed("07911123456", custom("4"), sim = UK)
+    }
+
+    @Test
+    fun `custom rule for the user's own country code rejects local numbers`() {
+        assertRejected("91234567", custom("968"))
+    }
+
+    @Test
+    fun `rule is custom unless it carries the ISO code of a picked country`() {
+        assertTrue(BlockRule(phoneCode = "24", isoCode = "UNKNOWN").isCustom)
+        assertTrue(BlockRule(phoneCode = "24", isoCode = "").isCustom)
+        assertFalse(BlockRule(phoneCode = "91", isoCode = "IN").isCustom)
+    }
+
+    @Test
     fun `custom rule with an international prefix rejects matching numbers`() {
         assertRejected("+243970000000", custom("2439"))
         assertAllowed("+243810000000", custom("2439"))
@@ -107,5 +143,10 @@ class CallMatcherTest {
     private companion object {
         const val OMAN = "OM"
         const val USA = "US"
+        const val UK = "GB"
+        const val THAILAND = "TH"
+        const val AUSTRALIA = "AU"
+        const val TAIWAN = "TW"
+        const val BRAZIL = "BR"
     }
 }

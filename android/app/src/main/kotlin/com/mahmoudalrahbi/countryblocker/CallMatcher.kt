@@ -3,12 +3,21 @@ package com.mahmoudalrahbi.countryblocker
 import com.google.i18n.phonenumbers.NumberParseException
 import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.google.i18n.phonenumbers.PhoneNumberUtil.PhoneNumberFormat
+import com.google.i18n.phonenumbers.PhoneNumberUtil.PhoneNumberType
 import com.google.i18n.phonenumbers.PhoneNumberUtil.ValidationResult
 import com.google.i18n.phonenumbers.Phonenumber.PhoneNumber
 import com.google.i18n.phonenumbers.Phonenumber.PhoneNumber.CountryCodeSource
 
 /** One enabled entry of the user's blocklist. */
-data class BlockRule(val phoneCode: String, val isCustom: Boolean)
+data class BlockRule(val phoneCode: String, val isoCode: String) {
+    /** A blank ISO code is an incomplete saved rule, matched broadly so it keeps blocking. */
+    val isCustom: Boolean get() = isoCode.isBlank() || isoCode == CUSTOM_RULE_ISO_CODE
+
+    private companion object {
+        /** Stored by the Flutter app (`add_country_screen.dart`) for rules typed in by the user. */
+        const val CUSTOM_RULE_ISO_CODE = "UNKNOWN"
+    }
+}
 
 /** Where a rejected call came from, as far as it could be determined. */
 data class CallMatch(val countryCode: String, val regionCode: String?)
@@ -33,26 +42,28 @@ class CallMatcher(private val phoneUtil: PhoneNumberUtil = PhoneNumberUtil.getIn
     }
 
     /**
-     * A country covers only calls that originate there. A custom rule may also be a local prefix,
-     * so it additionally covers the digits exactly as the carrier delivered them.
+     * A country covers only calls that originate there. A custom rule may be a local prefix, so it
+     * covers the digits exactly as the carrier delivered them, or a whole country calling code.
      */
     private fun BlockRule.covers(caller: Caller, deliveredDigits: String): Boolean =
-        caller.internationalDigits.startsWith(phoneCode) ||
-            (isCustom && deliveredDigits.startsWith(phoneCode))
+        if (isCustom) {
+            deliveredDigits.startsWith(phoneCode) || caller.proto?.countryCode?.toString() == phoneCode
+        } else {
+            caller.internationalDigits.startsWith(phoneCode)
+        }
 
     private fun resolveCaller(number: String, deliveredDigits: String, defaultRegion: String): Caller {
-        val hasExitCode = number.replace(NON_DIGITS, "").startsWith(INTERNATIONAL_DIAL_PREFIX)
+        val asDialed = parseOrNull(number, defaultRegion)
         val international = parseOrNull("+$deliveredDigits", null)
-        val asDialed = if (hasExitCode) international else parseOrNull(number, defaultRegion)
 
         return when {
-            asDialed == null -> Caller(deliveredDigits, international)
-            asDialed.statesItsCountry() || phoneUtil.isValidNumber(asDialed) -> callerFrom(asDialed)
+            asDialed != null && phoneUtil.isValidNumber(asDialed) -> callerFrom(asDialed)
             international != null && phoneUtil.isValidNumber(international) -> callerFrom(international)
-            // Neither reading is a valid number. Short codes and unlisted ranges are local calls;
-            // only a number too long to be local must be an international one missing its `+`.
-            asDialed.isTooLongToBeLocal() -> Caller(deliveredDigits, international)
-            else -> callerFrom(asDialed)
+            // Neither reading is a valid number, so go by its shape. Short codes and unlisted ranges
+            // are local calls; a number too long to be local is international, missing its `+`.
+            asDialed == null || startsWithDoubleZero(number) -> Caller(deliveredDigits, international)
+            asDialed.statesItsCountry() || !asDialed.isTooLongToBeLocal() -> callerFrom(asDialed)
+            else -> Caller(deliveredDigits, international)
         }
     }
 
@@ -60,7 +71,8 @@ class CallMatcher(private val phoneUtil: PhoneNumberUtil = PhoneNumberUtil.getIn
         countryCodeSource != CountryCodeSource.FROM_DEFAULT_COUNTRY
 
     private fun PhoneNumber.isTooLongToBeLocal(): Boolean =
-        phoneUtil.isPossibleNumberWithReason(this) == ValidationResult.TOO_LONG
+        phoneUtil.isPossibleNumberForTypeWithReason(this, PhoneNumberType.FIXED_LINE_OR_MOBILE) ==
+            ValidationResult.TOO_LONG
 
     private fun callerFrom(proto: PhoneNumber) =
         Caller(normalizeForPrefixMatch(phoneUtil.format(proto, PhoneNumberFormat.E164)), proto)
@@ -69,8 +81,11 @@ class CallMatcher(private val phoneUtil: PhoneNumberUtil = PhoneNumberUtil.getIn
         try {
             phoneUtil.parseAndKeepRawInput(number, region)
         } catch (e: NumberParseException) {
-            null
+            null // Expected for hidden or malformed numbers; callers fall back to the digits.
         }
+
+    private fun startsWithDoubleZero(number: String): Boolean =
+        number.replace(NON_DIGITS, "").startsWith(INTERNATIONAL_DIAL_PREFIX)
 
     /** [internationalDigits] start with the country calling code, without `+` or `00`. */
     private data class Caller(val internationalDigits: String, val proto: PhoneNumber?)
